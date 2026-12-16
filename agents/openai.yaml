@@ -1,0 +1,4 @@
+interface:
+  display_name: "Floorplan to 3D HTML"
+  short_description: "将 2D 空白/CAD 平面图解析编译为 100% 离线可双击打开的 3D 剖切交互单文件 HTML"
+  default_prompt: "使用 $floorplan-to-3d-html 解析这张平面图结构，生成 100% 离线可双击打开、支持 360° 旋转、点击房间放大、日夜与美学风格切换及原图并排对比的 3D 单文件 HTML 页面。"
