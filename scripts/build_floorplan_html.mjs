@@ -37,6 +37,9 @@ function normalizeStyleId(raw) {
   if (['urban-minimalist', 'urban_minimalist', '都市简约', 'minimalist'].includes(s)) {
     return 'urban-minimalist';
   }
+  if (['modern-industrial', 'modern_industrial', '现代工业', 'industrial', '工业风', '现代工业风'].includes(s)) {
+    return 'modern-industrial';
+  }
   if (['modern-slate', 'modern_slate', '经典现代', 'slate', 'classic'].includes(s)) {
     return 'modern-slate';
   }
@@ -76,6 +79,108 @@ function loadReferenceImageDataUrl(imgPath, warnings) {
 
 function dist2(a, b) {
   return Math.hypot(a[0] - b[0], a[1] - b[1]);
+}
+
+function polylineLength(pts) {
+  let len = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    len += dist2(pts[i], pts[i + 1]);
+  }
+  return len;
+}
+
+function pointAlongPolyline(pts, targetDist) {
+  if (!pts || pts.length === 0) return [0, 0];
+  if (pts.length === 1 || targetDist <= 0) return [pts[0][0], pts[0][1]];
+  let acc = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const seg = dist2(a, b);
+    if (acc + seg >= targetDist && seg > 1e-9) {
+      const t = (targetDist - acc) / seg;
+      return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    }
+    acc += seg;
+  }
+  return [pts[pts.length - 1][0], pts[pts.length - 1][1]];
+}
+
+function sampleArc3(p0, pVia, p2, stepMeters = 0.10) {
+  const [ax, az] = p0;
+  const [bx, bz] = pVia;
+  const [cx, cz] = p2;
+  const d = 2 * (ax * (bz - cz) + bx * (cz - az) + cx * (az - bz));
+  if (Math.abs(d) < 1e-6) return [[ax, az], [cx, cz]];
+  const a2sq = ax * ax + az * az;
+  const b2sq = bx * bx + bz * bz;
+  const c2sq = cx * cx + cz * cz;
+  const ux = (a2sq * (bz - cz) + b2sq * (cz - az) + c2sq * (az - bz)) / d;
+  const uz = (a2sq * (cx - bx) + b2sq * (ax - cx) + c2sq * (bx - ax)) / d;
+  const r = Math.hypot(ax - ux, az - uz);
+  if (!Number.isFinite(r) || r > 500 || r < 0.05) return [[ax, az], [cx, cz]];
+  const a0 = Math.atan2(az - uz, ax - ux);
+  const am = Math.atan2(bz - uz, bx - ux);
+  const a2 = Math.atan2(cz - uz, cx - ux);
+  const norm = (a) => {
+    let v = a % (Math.PI * 2);
+    if (v < 0) v += Math.PI * 2;
+    return v;
+  };
+  const d1 = norm(am - a0);
+  const d2 = norm(a2 - a0);
+  const sweep = d1 < d2 ? d2 : d2 - Math.PI * 2;
+  const n = Math.max(8, Math.min(48, Math.ceil((Math.abs(sweep) * r) / stepMeters)));
+  const out = [];
+  for (let i = 0; i <= n; i++) {
+    if (i === 0) out.push([Number(ax.toFixed(4)), Number(az.toFixed(4))]);
+    else if (i === n) out.push([Number(cx.toFixed(4)), Number(cz.toFixed(4))]);
+    else {
+      const ang = a0 + (sweep * i) / n;
+      out.push([Number((ux + Math.cos(ang) * r).toFixed(4)), Number((uz + Math.sin(ang) * r).toFixed(4))]);
+    }
+  }
+  return out;
+}
+
+function sampleCatmullRom2D(ctrlPts, stepMeters = 0.10) {
+  const pts = [];
+  for (const p of ctrlPts) {
+    if (pts.length === 0 || dist2(pts[pts.length - 1], p) > 0.02) {
+      pts.push([p[0], p[1]]);
+    }
+  }
+  if (pts.length < 3) return pts;
+  const pStart = [2 * pts[0][0] - pts[1][0], 2 * pts[0][1] - pts[1][1]];
+  const pEnd = [2 * pts[pts.length - 1][0] - pts[pts.length - 2][0], 2 * pts[pts.length - 1][1] - pts[pts.length - 2][1]];
+  const chain = [pStart, ...pts, pEnd];
+  const out = [[Number(pts[0][0].toFixed(4)), Number(pts[0][1].toFixed(4))]];
+  const lerpPt = (pa, pb, ta, tb, t) => {
+    const denom = Math.max(1e-6, tb - ta);
+    const w0 = (tb - t) / denom;
+    const w1 = (t - ta) / denom;
+    return [pa[0] * w0 + pb[0] * w1, pa[1] * w0 + pb[1] * w1];
+  };
+  for (let i = 1; i < chain.length - 2; i++) {
+    const p0 = chain[i - 1], p1 = chain[i], p2 = chain[i + 1], p3 = chain[i + 2];
+    const t0 = 0;
+    const t1 = t0 + Math.pow(Math.max(1e-4, dist2(p0, p1)), 0.5);
+    const t2 = t1 + Math.pow(Math.max(1e-4, dist2(p1, p2)), 0.5);
+    const t3 = t2 + Math.pow(Math.max(1e-4, dist2(p2, p3)), 0.5);
+    const sub = Math.max(6, Math.min(20, Math.ceil(dist2(p1, p2) / stepMeters)));
+    for (let s = 1; s <= sub; s++) {
+      const t = t1 + ((t2 - t1) * s) / sub;
+      const A1 = lerpPt(p0, p1, t0, t1, t);
+      const A2 = lerpPt(p1, p2, t1, t2, t);
+      const A3 = lerpPt(p2, p3, t2, t3, t);
+      const B1 = lerpPt(A1, A2, t0, t2, t);
+      const B2 = lerpPt(A2, A3, t1, t3, t);
+      const C = lerpPt(B1, B2, t1, t2, t);
+      out.push([Number(C[0].toFixed(4)), Number(C[1].toFixed(4))]);
+    }
+  }
+  out[out.length - 1] = [Number(pts[pts.length - 1][0].toFixed(4)), Number(pts[pts.length - 1][1].toFixed(4))];
+  return out;
 }
 
 function polygonStats(poly) {
@@ -319,14 +424,67 @@ function compileFloorplan(raw, options = {}) {
     if (Array.isArray(w.start) && Array.isArray(w.end)) {
       seedPoints.push(w.start, w.end);
     }
+    if (Array.isArray(w.via) && w.via.length >= 2) {
+      seedPoints.push(w.via);
+    }
+    if (Array.isArray(w.curve)) {
+      for (const cp of w.curve) {
+        if (Array.isArray(cp) && cp.length >= 2) seedPoints.push(cp);
+      }
+    }
   }
   const snap = buildVertexSnapper(seedPoints, 0.04);
 
-  // 2. Clean rooms & compute geometric stats
+  // Pre-sample curved walls (via 3-point arc or centripetal Catmull-Rom curve) so room polygons expand identically
+  const preCurvedWalls = [];
+  for (const w of raw.walls || []) {
+    if (!Array.isArray(w.start) || !Array.isArray(w.end)) continue;
+    const sPt = snap(w.start);
+    const ePt = snap(w.end);
+    let cPts = null;
+    if (Array.isArray(w.via) && w.via.length >= 2) {
+      const vPt = snap(w.via);
+      cPts = sampleArc3(sPt, vPt, ePt, 0.10);
+    } else if (Array.isArray(w.curve) && w.curve.length >= 1) {
+      const ctrl = [sPt, ...w.curve.filter((p) => Array.isArray(p) && p.length >= 2).map(snap), ePt];
+      cPts = ctrl.length === 3 ? sampleArc3(ctrl[0], ctrl[1], ctrl[2], 0.10) : sampleCatmullRom2D(ctrl, 0.10);
+    }
+    if (cPts && cPts.length >= 3) {
+      preCurvedWalls.push({ rawWall: w, start: sPt, end: ePt, curvePoints: cPts });
+    }
+  }
+  const curvedWallByRaw = new Map(preCurvedWalls.map((cw) => [cw.rawWall, cw.curvePoints]));
+
+  // 2. Clean rooms, auto-expand edges matching curved walls & compute geometric stats
   const rooms = raw.rooms.map((r) => {
     const snapped = r.polygon.map(snap);
-    const cleaned = [];
+    const baseCleaned = [];
     for (const p of snapped) {
+      if (baseCleaned.length === 0 || dist2(baseCleaned[baseCleaned.length - 1], p) > 0.02) {
+        baseCleaned.push(p);
+      }
+    }
+    if (baseCleaned.length > 2 && dist2(baseCleaned[0], baseCleaned[baseCleaned.length - 1]) <= 0.02) {
+      baseCleaned.pop();
+    }
+    const expanded = [];
+    for (let i = 0; i < baseCleaned.length; i++) {
+      const a = baseCleaned[i];
+      const b = baseCleaned[(i + 1) % baseCleaned.length];
+      expanded.push(a);
+      for (const cw of preCurvedWalls) {
+        if (dist2(a, cw.start) <= 0.05 && dist2(b, cw.end) <= 0.05) {
+          for (let k = 1; k < cw.curvePoints.length - 1; k++) expanded.push(cw.curvePoints[k]);
+          break;
+        }
+        if (dist2(a, cw.end) <= 0.05 && dist2(b, cw.start) <= 0.05) {
+          for (let k = cw.curvePoints.length - 2; k >= 1; k--) expanded.push(cw.curvePoints[k]);
+          break;
+        }
+      }
+    }
+    const cleaned = [];
+    for (const p of expanded) {
       if (cleaned.length === 0 || dist2(cleaned[cleaned.length - 1], p) > 0.02) {
         cleaned.push(p);
       }
@@ -396,12 +554,16 @@ function compileFloorplan(raw, options = {}) {
       }
       const start = snap(w.start);
       const end = snap(w.end);
-      const len = dist2(start, end);
+      const curvePoints = curvedWallByRaw.get(w) || undefined;
+      const len = curvePoints ? polylineLength(curvePoints) : dist2(start, end);
       if (len < 0.04) {
         warnings.push(`Wall "${w.id || idx}" has near-zero length (${len.toFixed(3)}m).`);
       }
-      const kind = w.kind === 'exterior' ? 'exterior' : 'interior';
-      const thickness = Number(w.thickness || (kind === 'exterior' ? 0.22 : 0.13));
+      const kind = w.kind === 'exterior' ? 'exterior' : (w.kind === 'garden_wall' ? 'garden_wall' : 'interior');
+      const thickness = Number(w.thickness || (kind === 'exterior' ? 0.22 : (kind === 'garden_wall' ? 0.20 : 0.13)));
+      const height = (w.height != null && Number.isFinite(Number(w.height)) && Number(w.height) > 0.1)
+        ? Number(w.height)
+        : undefined;
 
       const openings = [];
       const sortedOps = [...(w.openings || [])].sort((a, b) => (a.offset || 0) - (b.offset || 0));
@@ -442,8 +604,10 @@ function compileFloorplan(raw, options = {}) {
         id: String(w.id || `wall-${idx + 1}`),
         start,
         end,
+        curvePoints,
         kind,
         thickness,
+        height,
         openings
       };
     });
@@ -456,14 +620,10 @@ function compileFloorplan(raw, options = {}) {
   const doorCenters = [];
   let openingsCount = 0;
   for (const w of walls) {
-    const dx = w.end[0] - w.start[0];
-    const dz = w.end[1] - w.start[1];
-    const len = Math.hypot(dx, dz) || 1;
+    const polyPts = (w.curvePoints && w.curvePoints.length >= 3) ? w.curvePoints : [w.start, w.end];
     for (const op of w.openings) {
       openingsCount++;
-      const t = (op.offset + op.width * 0.5) / len;
-      const ox = w.start[0] + dx * t;
-      const oz = w.start[1] + dz * t;
+      const [ox, oz] = pointAlongPolyline(polyPts, op.offset + op.width * 0.5);
       if (op.type === 'door' || op.type === 'double_door' || op.type === 'sliding_door') {
         doorCenters.push({ x: ox, z: oz, wallId: w.id });
       }
@@ -497,7 +657,7 @@ function compileFloorplan(raw, options = {}) {
       warnings.push(`Furniture "${f.type}" references unknown roomId "${roomId}".`);
     }
 
-    if (f.type !== 'rug' && f.type !== 'wall_art') {
+    if (f.type !== 'rug' && f.type !== 'wall_art' && f.type !== 'stepping_stones' && f.type !== 'column') {
       for (const d of doorCenters) {
         if (Math.hypot(x - d.x, z - d.z) < 0.5) {
           warnings.push(`Furniture "${f.type}" at (${x}, ${z}) is very close to door on "${d.wallId}".`);
@@ -521,6 +681,7 @@ function compileFloorplan(raw, options = {}) {
       islandRatio: f.islandRatio != null ? Number(f.islandRatio) : undefined,
       islandSide: f.islandSide != null ? String(f.islandSide) : undefined,
       chairs: f.chairs != null ? Number(f.chairs) : undefined,
+      headChairs: f.headChairs != null ? Boolean(f.headChairs) : undefined,
       stools: f.stools != null ? Number(f.stools) : undefined,
       hasPlant: f.hasPlant != null ? Boolean(f.hasPlant) : undefined,
       hasSink: f.hasSink != null ? Boolean(f.hasSink) : undefined,
@@ -529,16 +690,24 @@ function compileFloorplan(raw, options = {}) {
       endBench: f.endBench != null ? Boolean(f.endBench) : undefined,
       featureWall: f.featureWall != null ? Boolean(f.featureWall) : undefined,
       pendant: f.pendant != null ? Boolean(f.pendant) : undefined,
-      shelves: f.shelves != null ? Number(f.shelves) : undefined
+      shelves: f.shelves != null ? Number(f.shelves) : undefined,
+      planter: f.planter != null ? String(f.planter) : undefined,
+      count: f.count != null ? Number(f.count) : undefined,
+      arcDeg: f.arcDeg != null ? Number(f.arcDeg) : undefined
     };
   });
 
-  // 6. Utilities (auto-synthesize sensible spatial paths if omitted)
-  const wetRooms = rooms.filter((r) => ['kitchen', 'bathroom', 'laundry'].includes(r.type));
+  // 6. Utilities (auto-synthesize sensible spatial paths if omitted, excluding outdoor landscape zones)
+  const isOutdoorLandscape = (r) =>
+    ['courtyard', 'garden'].includes(r.type) ||
+    r.floorMaterial === 'water_pond' ||
+    r.floorMaterial === 'grass_lawn';
+  const indoorRooms = rooms.filter((r) => !isOutdoorLandscape(r));
+  const wetRooms = indoorRooms.filter((r) => ['kitchen', 'bathroom', 'laundry'].includes(r.type));
   const waterPaths = raw.utilities?.waterPaths || buildSpanningPaths(wetRooms.map((r) => r.centroid));
-  const electricityPaths = raw.utilities?.electricityPaths || buildSpanningPaths(rooms.map((r) => r.centroid));
+  const electricityPaths = raw.utilities?.electricityPaths || buildSpanningPaths((indoorRooms.length ? indoorRooms : rooms).map((r) => r.centroid));
   const acZones = raw.utilities?.acZones ||
-    rooms
+    indoorRooms
       .filter((r) => ['living', 'lounge', 'master_bedroom', 'bedroom', 'study', 'office'].includes(r.type))
       .slice(0, 4)
       .map((r) => ({ roomId: r.id, center: [r.centroid[0], r.bbox.minZ + 0.35] }));
@@ -556,6 +725,14 @@ function compileFloorplan(raw, options = {}) {
     gMaxX = Math.max(gMaxX, w.start[0], w.end[0]);
     gMinZ = Math.min(gMinZ, w.start[1], w.end[1]);
     gMaxZ = Math.max(gMaxZ, w.start[1], w.end[1]);
+    if (w.curvePoints) {
+      for (const pt of w.curvePoints) {
+        gMinX = Math.min(gMinX, pt[0]);
+        gMaxX = Math.max(gMaxX, pt[0]);
+        gMinZ = Math.min(gMinZ, pt[1]);
+        gMaxZ = Math.max(gMaxZ, pt[1]);
+      }
+    }
   }
 
   const cx = Number(((gMinX + gMaxX) * 0.5).toFixed(4));
@@ -577,6 +754,9 @@ function compileFloorplan(raw, options = {}) {
   for (const w of walls) {
     w.start = shiftPt(w.start);
     w.end = shiftPt(w.end);
+    if (w.curvePoints) {
+      w.curvePoints = w.curvePoints.map(shiftPt);
+    }
   }
   for (const f of furniture) {
     f.x = Number((f.x - cx).toFixed(4));
